@@ -1110,6 +1110,13 @@
   }
   const ALL_LABELS = allComboLabels();
   function randomHandLabel(){ return ALL_LABELS[Math.floor(Math.random()*ALL_LABELS.length)]; }
+  // A conditional source grid can omit hands which never reached the decision.
+  function isEligibleHand(scenario, hand){
+    if(scenario.tags?.eligible_hands_only !== true) return true;
+    return Object.prototype.hasOwnProperty.call(scenario.grid || {}, hand)
+      && !(scenario.tags.excluded_hands || []).includes(hand);
+  }
+  function eligibleHandLabels(scenario){ return ALL_LABELS.filter(h => isEligibleHand(scenario,h)); }
 
   /* =========================
      Cards
@@ -1236,12 +1243,13 @@
       for(let c=0;c<13;c++){
         const hand = labelFromRC(r,c);
         const pctMap = scenario.grid[hand] || {};
-        const grad = buildGradientForCell(pctMap, actions);
+        const excluded = !isEligibleHand(scenario, hand);
+        const grad = excluded ? "linear-gradient(#090909,#090909)" : buildGradientForCell(pctMap, actions);
         const isHL = hand === highlightHand;
         const isSel = (state.selection.scenarioId === sid && state.selection.hand === hand);
         const cls = `cell ${isSel ? "sel":""}`;
         cells.push(`
-          <div class="${cls}" data-hand="${hand}" data-sid="${sid}" data-clickselect="${allowClick ? "1":"0"}"
+          <div class="${cls}" data-hand="${hand}" data-sid="${sid}" data-clickselect="${allowClick && !excluded ? "1":"0"}"
                style="background-image:${grad}; ${isHL ? "outline:2px solid rgba(255,204,102,.9); outline-offset:-2px;" : ""}">
             <div class="lbl mono">${hand}</div>
           </div>
@@ -1304,6 +1312,7 @@
 
     // transform each hand map
     for(const hand of ALL_LABELS){
+      if(!isEligibleHand(scen, hand)) continue;
       const oldMap = scen.grid[hand] || {};
       const newMap = {};
       for(const a of newActions){
@@ -1383,42 +1392,71 @@
   /* =========================
      Import / export / delete
   ========================= */
+  // Packs are imported locally; no external fetch or embedded private chart data.
+  function validatePackScenario(raw){
+    if(!raw || raw.format !== "Cash" || typeof raw.name !== "string" || !raw.name.trim()) throw new Error("Invalid cash scenario");
+    if(!Array.isArray(raw.actions) || !raw.actions.length || !raw.actions.includes("Fold")
+      || raw.actions.some(a => typeof a !== "string" || !/^(Fold|Call|Jam|Raise(?: .+)?)$/.test(a))
+      || new Set(raw.actions).size !== raw.actions.length) throw new Error("Invalid or duplicate action");
+    if(!raw.grid || typeof raw.grid !== "object" || Array.isArray(raw.grid)) throw new Error("Missing grid");
+    const hands=Object.keys(raw.grid);
+    const excluded=raw.tags?.excluded_hands || [];
+    if(!Array.isArray(excluded) || excluded.some(h=>!ALL_LABELS.includes(h))
+      || new Set(excluded).size!==excluded.length) throw new Error("Invalid excluded hands");
+    if(!hands.length || hands.some(h=>!ALL_LABELS.includes(h)||excluded.includes(h))) throw new Error("Invalid hand support");
+    if(raw.tags?.eligible_hands_only===true && hands.length+excluded.length!==169) throw new Error("Incomplete hand support");
+    for(const h of hands){
+      const row=raw.grid[h];
+      if(!row || typeof row!=="object" || Array.isArray(row)) throw new Error("Invalid frequency row");
+      if(Object.keys(row).some(a=>!raw.actions.includes(a)) || Object.values(row).some(v=>typeof v!=="number"||!Number.isFinite(v)||v<0||v>100)
+        || Math.abs(Object.values(row).reduce((a,b)=>a+b,0)-100)>.02) throw new Error("Invalid frequency total: "+h);
+    }
+  }
+
   fileImport.addEventListener("change", async (e) => {
     const files = Array.from(e.target.files || []);
     if(!files.length) return;
-
-    let added = 0;
+    let added=0, failed=0;
     for(const f of files){
       try{
-        const text = await f.text();
-        const raw = JSON.parse(text);
-        const scen = normalizeScenario(raw, state.format);
-
-        const idx = state.scenariosAll.findIndex(s => s.format === scen.format && s.name === scen.name);
-        if(idx >= 0){
-          scen.id = state.scenariosAll[idx].id;
-          state.scenariosAll[idx] = scen;
-        }else{
-          state.scenariosAll.push(scen);
+        const raw=JSON.parse(await f.text());
+        const isPack=raw?.schema==="flowgto.cash.pack.v1" && Array.isArray(raw.scenarios);
+        const rows=isPack ? raw.scenarios : [raw];
+        if(!rows.length) throw new Error("Empty pack");
+        if(isPack) rows.forEach(validatePackScenario);
+        const candidate=state.scenariosAll.slice();
+        const selected={MTT:new Set(state.selectedIdsByFormat.MTT),Cash:new Set(state.selectedIdsByFormat.Cash)};
+        const browse={...state.browseScenarioIdByFormat};
+        for(const row of rows){
+          const scen=normalizeScenario(row,state.format);
+          const idx=candidate.findIndex(s=>s.format===scen.format && s.name===scen.name);
+          if(idx>=0){scen.id=candidate[idx].id;candidate[idx]=scen;}
+          else{
+            if(candidate.some(s=>s.id===scen.id)) scen.id=crypto.randomUUID();
+            candidate.push(scen);
+          }
+          selected[scen.format].add(scen.id);
+          if(scen.format===state.format) browse[scen.format]=scen.id;
         }
-
-        const set = new Set([...state.selectedIdsByFormat[scen.format]]);
-        set.add(scen.id);
-        state.selectedIdsByFormat[scen.format] = set;
-
-        if(scen.format === state.format) setBrowseScenarioId(scen.id);
-        added++;
+        // Save before replacing the in-memory library. If storage quota is exceeded,
+        // the previous saved library remains unchanged.
+        saveJSON(LS_SCEN,candidate);
+        state.scenariosAll=candidate;
+        state.selectedIdsByFormat=selected;
+        state.browseScenarioIdByFormat=browse;
+        added+=rows.length;
+        try{saveUI();}catch(err){console.warn("Library saved, UI preferences not saved",err);}
       }catch(err){
-        console.error(err);
-        toast(`Failed: ${f.name}`);
+        failed++;
+        console.error("Import failed",f.name,err);
+        toast("Import failed: "+f.name+" — "+(err.message||err));
       }
     }
-    saveScenarios();
     renderScenarioList();
     renderLeft();
     renderMain();
-    toast(`Imported ${added}`);
-    e.target.value = "";
+    toast("Imported "+added+(failed ? "; "+failed+" file(s) failed — see console" : ""));
+    e.target.value="";
   });
 
   function exportSelectedScenarios(){
@@ -1481,7 +1519,7 @@
     if(state.mode === "library"){
       const importBtn = document.createElement("button");
       importBtn.className = "btn small";
-      importBtn.textContent = "Import JSON";
+      importBtn.textContent = "Import JSON / pack";
       importBtn.addEventListener("click", ()=> fileImport.click());
       scenarioHeaderActions.appendChild(importBtn);
       if(state.format === "MTT") scenarioHeaderActions.appendChild(mkBtn("Install shallow MTT pack", "", () => installShallowMTTPack(false)));
@@ -2039,10 +2077,12 @@ leftBody.querySelector("#btnSave").addEventListener("click", saveEditorChanges);
   }
 
   function buildSessionQueueFromPool(pool){
+    const eligiblePool = pool.map(scen => ({scen, labels:eligibleHandLabels(scen)})).filter(x => x.labels.length);
+    if(!eligiblePool.length){ toast("No eligible hands in selected scenarios"); return; }
     state.sessionQueue = [];
     for(let i=0;i<state.sessionLen;i++){
-      const scen = pool[Math.floor(Math.random()*pool.length)];
-      const hand = randomHandLabel();
+      const {scen, labels} = eligiblePool[Math.floor(Math.random()*eligiblePool.length)];
+      const hand = labels[Math.floor(Math.random()*labels.length)];
       state.sessionQueue.push({scenarioId: scen.id, hand});
     }
     state.sessionActive = true;
