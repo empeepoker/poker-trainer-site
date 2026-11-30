@@ -1111,6 +1111,8 @@
   const ALL_LABELS = allComboLabels();
   function randomHandLabel(){ return ALL_LABELS[Math.floor(Math.random()*ALL_LABELS.length)]; }
   // A conditional source grid can omit hands which never reached the decision.
+  // Source packs are reference strategies, not editable user charts.
+  function isReadOnlyScenario(scenario){ return scenario?.tags?.read_only === true; }
   function isEligibleHand(scenario, hand){
     if(scenario.tags?.eligible_hands_only !== true) return true;
     return Object.prototype.hasOwnProperty.call(scenario.grid || {}, hand)
@@ -1416,7 +1418,7 @@
   fileImport.addEventListener("change", async (e) => {
     const files = Array.from(e.target.files || []);
     if(!files.length) return;
-    let added=0, failed=0;
+    let added=0, failed=0, lockedSkipped=0;
     for(const f of files){
       try{
         const raw=JSON.parse(await f.text());
@@ -1427,16 +1429,23 @@
         const candidate=state.scenariosAll.slice();
         const selected={MTT:new Set(state.selectedIdsByFormat.MTT),Cash:new Set(state.selectedIdsByFormat.Cash)};
         const browse={...state.browseScenarioIdByFormat};
+        let imported=0, skipped=0;
         for(const row of rows){
           const scen=normalizeScenario(row,state.format);
+          if(isPack) scen.tags.read_only=true;
+          if(!/^[a-zA-Z0-9_-]{1,128}$/.test(scen.id)) scen.id=crypto.randomUUID();
           const idx=candidate.findIndex(s=>s.format===scen.format && s.name===scen.name);
-          if(idx>=0){scen.id=candidate[idx].id;candidate[idx]=scen;}
+          if(idx>=0){
+            if(isReadOnlyScenario(candidate[idx])){skipped++;continue;}
+            scen.id=candidate[idx].id;candidate[idx]=scen;
+          }
           else{
             if(candidate.some(s=>s.id===scen.id)) scen.id=crypto.randomUUID();
             candidate.push(scen);
           }
           selected[scen.format].add(scen.id);
           if(scen.format===state.format) browse[scen.format]=scen.id;
+          imported++;
         }
         // Save before replacing the in-memory library. If storage quota is exceeded,
         // the previous saved library remains unchanged.
@@ -1444,7 +1453,8 @@
         state.scenariosAll=candidate;
         state.selectedIdsByFormat=selected;
         state.browseScenarioIdByFormat=browse;
-        added+=rows.length;
+        added+=imported;
+        lockedSkipped+=skipped;
         try{saveUI();}catch(err){console.warn("Library saved, UI preferences not saved",err);}
       }catch(err){
         failed++;
@@ -1455,7 +1465,7 @@
     renderScenarioList();
     renderLeft();
     renderMain();
-    toast("Imported "+added+(failed ? "; "+failed+" file(s) failed — see console" : ""));
+    toast("Imported "+added+(lockedSkipped ? "; "+lockedSkipped+" locked entries kept" : "")+(failed ? "; "+failed+" file(s) failed — see console" : ""));
     e.target.value="";
   });
 
@@ -1473,11 +1483,11 @@
 
   function deleteSelectedScenarios(){
     const selectedSet = getSelectedSet();
-    const ids = [...selectedSet];
-    if(!ids.length) return toast("Nothing selected");
-    if(!confirm(`Delete ${ids.length} selected from ${state.format} (this browser)?`)) return;
-
-    state.scenariosAll = state.scenariosAll.filter(s => !(s.format === state.format && selectedSet.has(s.id)));
+    const ids = getVisibleScenarios().filter(s=>selectedSet.has(s.id)&&!isReadOnlyScenario(s)).map(s=>s.id);
+    if(!ids.length) return toast("No editable scenarios selected (reference charts are locked)");
+    if(!confirm(`Delete ${ids.length} editable selected scenarios from ${state.format} (this browser)? Locked reference charts will be kept.`)) return;
+    const deleteIds=new Set(ids);
+    state.scenariosAll = state.scenariosAll.filter(s => !deleteIds.has(s.id));
     const remain = getVisibleScenarios();
     setSelectedSet(new Set(remain.map(s => s.id)));
 
@@ -1563,7 +1573,7 @@
             </div>
             <div class="itemIcons">
               <button class="iconBtn primary" title="Play (Ctrl/Cmd/Shift = new tab)" data-play="${s.id}">▶</button>
-              <button class="iconBtn" title="Edit" data-edit="${s.id}">✎</button>
+              ${isReadOnlyScenario(s) ? '<span title="Read-only reference" aria-label="Read-only reference">🔒</span>' : `<button class="iconBtn" title="Edit" data-edit="${s.id}">✎</button>`}
             </div>
           </div>
         `;
@@ -1581,7 +1591,7 @@
               </div>
             </div>
             <div class="row" style="gap:8px;">
-              <button class="iconBtn" title="Edit" data-edit="${s.id}">✎</button>
+              ${isReadOnlyScenario(s) ? '<span title="Read-only reference" aria-label="Read-only reference">🔒</span>' : `<button class="iconBtn" title="Edit" data-edit="${s.id}">✎</button>`}
             </div>
           </div>
         `;
@@ -1642,6 +1652,7 @@
   function openEditor(id){
     const scen = getScenarioById(id);
     if(!scen){ toast("Not found"); return; }
+    if(isReadOnlyScenario(scen)){toast("Read-only reference chart");return;}
 
     state.mode = "editor";
     state.editorScenarioId = id;
@@ -1669,6 +1680,7 @@
     if(!state.editorDraft) return;
     const idx = state.scenariosAll.findIndex(s => s.id === state.editorDraft.id);
     if(idx >= 0){
+      if(isReadOnlyScenario(state.scenariosAll[idx])){toast("Read-only reference chart");return;}
       state.editorDraft.updatedAt = nowISO();
       state.editorDraft.format = state.editorDraft.format || state.format;
       state.editorDraft.tags = state.editorDraft.tags || {};
@@ -2758,7 +2770,7 @@ leftBody.querySelector("#btnSave").addEventListener("click", saveEditorChanges);
     scenarioTag.textContent = browseScen ? browseScen.name : "—";
 
     if(!browseScen){
-      mainBody.innerHTML = `<div class="muted">No scenarios in ${state.format}.</div>`;
+      mainBody.innerHTML = `<div class="muted">No scenarios in ${state.format}.${state.format==="Cash" ? " Use Import JSON / pack to install your private cash library." : ""}</div>`;
       window.onkeydown = null;
       return;
     }
@@ -2770,7 +2782,7 @@ leftBody.querySelector("#btnSave").addEventListener("click", saveEditorChanges);
       <div class="panel" style="background:rgba(15,22,33,.55); border:1px solid var(--line); border-radius:14px; padding:12px; height: calc(100vh - 56px - 14px - 14px - 70px - 120px);">
         <div class="row" style="justify-content:space-between;">
           <div class="row">
-            <button class="btn small" id="btnEditBrowse">Edit</button>
+            ${isReadOnlyScenario(browseScen) ? '<span class="tag">🔒 Read-only reference</span>' : '<button class="btn small" id="btnEditBrowse">Edit</button>'}
           </div>
         </div>
         <div class="hr"></div>
@@ -2780,7 +2792,7 @@ leftBody.querySelector("#btnSave").addEventListener("click", saveEditorChanges);
       </div>
     `;
 
-    byId("btnEditBrowse").addEventListener("click", () => openEditor(browseScen.id));
+    byId("btnEditBrowse")?.addEventListener("click", () => openEditor(browseScen.id));
 
     // selection clicks
     mainBody.querySelectorAll(".cell[data-clickselect='1']").forEach(cell => {
