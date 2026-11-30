@@ -1432,12 +1432,16 @@
       pack.scenarios.forEach(validatePackScenario);
       if(new Set(pack.scenarios.map(x=>x.id)).size!==503 || new Set(pack.scenarios.map(x=>x.name)).size!==503)
         throw new Error("Duplicate reference scenarios");
-      const previouslyInstalled=!!loadJSON(LS_BUILTIN_CASH,false);
+      const savedInstall=loadJSON(LS_BUILTIN_CASH,false);
+      const previouslyInstalled=!!savedInstall;
+      const aliases=savedInstall && typeof savedInstall==="object" ? {...savedInstall.aliases} : {};
       const hadCashSelection=state.selectedIdsByFormat.Cash.size>0;
       const selected=state.selectedIdsByFormat.Cash;
       for(const raw of pack.scenarios){
         const chart=normalizeScenario(raw,"Cash");
         chart.tags.read_only=true;
+        const canonicalId=chart.id;
+        if(typeof aliases[canonicalId]==="string" && /^[a-zA-Z0-9_-]{1,128}$/.test(aliases[canonicalId])) chart.id=aliases[canonicalId];
         // Reuse IDs of previously imported copies so reports and selections still work.
         const idx=state.scenariosAll.findIndex(x=>x.format==="Cash" && isReadOnlyScenario(x)
           && x.name===chart.name && x.tags?.source_chart_id===chart.tags.source_chart_id);
@@ -1449,12 +1453,13 @@
           state.scenariosAll.push(chart);
         }
         builtinCashIds.add(chart.id);
+        if(chart.id!==canonicalId) aliases[canonicalId]=chart.id;
         if(!previouslyInstalled || !hadCashSelection) selected.add(chart.id);
       }
       if(!getScenarioById(state.browseScenarioIdByFormat.Cash)){
         state.browseScenarioIdByFormat.Cash=state.scenariosAll.find(x=>x.format==="Cash")?.id||null;
       }
-      try{saveScenarios();saveJSON(LS_BUILTIN_CASH,true);}
+      try{saveJSON(LS_BUILTIN_CASH,{aliases});saveScenarios();}
       catch(err){console.warn("Cash library loaded, preferences could not be saved",err);}
       return true;
     }catch(err){
