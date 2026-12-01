@@ -643,6 +643,35 @@
     }
     @media(pointer:coarse){.quizLayout .actBtn .k{display:none}.quizLayout #btnNext .mono{display:none}}
 
+
+    #cashSelector{display:flex;flex-direction:column;gap:9px;margin-bottom:12px;padding:10px;border:1px solid var(--line);border-radius:12px;background:rgba(0,0,0,.16)}
+    .cashPickerHead{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}
+    .cashChipRow,.cashViewSwitch,.cashTreeTrail{display:flex;gap:5px;flex-wrap:wrap}
+    .cashChip,.cashTrail,.cashTreeAction{border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--muted);padding:7px 8px;cursor:pointer;font-size:12px;min-width:0}
+    .cashChip.chosen{background:rgba(106,166,255,.22);color:var(--text);border-color:var(--accent)}
+    .cashViewSwitch .btn{flex:1}
+    .cashGroupControls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+    .cashGroupControls label{display:grid;gap:4px;font-size:12px;color:var(--muted);min-width:0}
+    .cashGroupControls label:first-child{grid-column:1/-1}
+    .cashGroupControls select{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;width:100%;min-width:0}
+    .cashPositions{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:3px;align-items:start}
+    .cashSeat{display:flex;flex-direction:column;gap:4px;padding:4px 2px;border:1px solid var(--line);border-radius:8px;min-width:0;text-align:center}
+    .cashSeat b{font-size:12px}.cashSeat small{color:var(--muted);font-size:10px;overflow-wrap:anywhere}
+    .cashSeat.target{border-color:var(--accent);background:rgba(106,166,255,.12)}
+    .cashSeat.folded{opacity:.6}
+    .cashTest{font-size:10px;font-weight:800;color:var(--accent)}
+    .cashTreeAction{padding:7px 1px;font-size:10px;overflow-wrap:anywhere}
+    .cashMatchRow{font-size:12px;gap:5px}
+    #leftPane > .panel:first-of-type:has(#cashSelector:not([hidden])){flex:1 1 72%;min-height:230px}
+    #leftPane > .panel:last-of-type{min-height:130px}
+    @media(max-width:760px){
+      .cashChip,.cashTrail,.cashTreeAction{min-height:38px}
+      .cashSeat b{font-size:13px}.cashTreeAction{font-size:11px}
+      .cashGroupControls select{font-size:16px}
+      #cashSelector{padding:8px}
+      #leftPane .list{max-height:min(38vh,290px)}
+    }
+
   </style>
 </head>
 <body>
@@ -692,6 +721,7 @@
 
           <div class="hr"></div>
 
+          <div id="cashSelector" hidden></div>
           <div class="list" id="scenarioList"></div>
 
           <div class="hr"></div>
@@ -973,6 +1003,8 @@
   const state = {
     mode: "trainer",
     format: "MTT",
+    cashSizes:["2","2.25","2.5","3","3.5"],
+    cashView:"groups", cashGroup:"", cashHero:"", cashOpp:"", cashPath:[],
 
     scenariosAll: [],
 
@@ -1037,6 +1069,12 @@
       }
       if(typeof ui.sessionLen === "number") state.sessionLen = ui.sessionLen;
       if(typeof ui.autoFocusQuiz === "boolean") state.autoFocusQuiz = ui.autoFocusQuiz;
+      if(Array.isArray(ui.cashSizes)){const sizes=CASH_SIZES.filter(x=>ui.cashSizes.includes(x));if(sizes.length)state.cashSizes=sizes;}
+      if(ui.cashView==="groups"||ui.cashView==="tree")state.cashView=ui.cashView;
+      if(CASH_GROUPS.includes(ui.cashGroup))state.cashGroup=ui.cashGroup;
+      if(CASH_POS.includes(ui.cashHero))state.cashHero=ui.cashHero;
+      if(CASH_POS.includes(ui.cashOpp))state.cashOpp=ui.cashOpp;
+      if(Array.isArray(ui.cashPath)&&ui.cashPath.length<=30&&ui.cashPath.every(x=>typeof x==="string"&&/^(UTG1|UTG|CO|BTN|SB|BB):(Fold|Open|Call|3-bet|Squeeze|4-bet|Jam)$/.test(x)))state.cashPath=ui.cashPath;
       if(typeof ui.showGridAfterAnswer === "boolean") state.showGridAfterAnswer = ui.showGridAfterAnswer;
     }
   }
@@ -1051,6 +1089,7 @@
       browseScenarioIdByFormat: state.browseScenarioIdByFormat,
       sessionLen: state.sessionLen,
       autoFocusQuiz: state.autoFocusQuiz,
+      cashSizes:state.cashSizes,cashView:state.cashView,cashGroup:state.cashGroup,cashHero:state.cashHero,cashOpp:state.cashOpp,cashPath:state.cashPath,
       showGridAfterAnswer: state.showGridAfterAnswer,
     });
   }
@@ -1088,6 +1127,146 @@
   }
   function getScenarioById(id){ return state.scenariosAll.find(s => s.id === id) || null; }
   function getVisibleScenarios(){ return state.scenariosAll.filter(s => s.format === state.format); }
+
+  // Cash navigation is derived from source section/context/label, not from an invented full solution tree.
+  const CASH_POS=["UTG","UTG1","CO","BTN","SB","BB"];
+  const CASH_SIZES=["2","2.25","2.5","3","3.5"];
+  const CASH_GROUPS=["RFI","vs RFI","vs RFI and Call","RFI vs 3-Bet","vs 3-Bet Cold","vs 4-Bet","vs 5-Bet Shove","vs Squeeze","Blind vs Blind"];
+  const cashMetaCache=new WeakMap();
+  function cashSpot(sc){
+    if(cashMetaCache.has(sc))return cashMetaCache.get(sc);
+    const section=sc.tags?.section, size=String(sc.tags?.open_size_x||"");
+    const parts=sc.name.split(" | ").slice(2).filter(x=>!x.startsWith("Raise "));
+    const pos=x=>({Button:"BTN",Cutoff:"CO","Small Blind":"SB","Big Blind":"BB"}[x]||x);
+    const p=x=>pos(String(x||"").match(/^(?:Vs )?(UTG1|UTG|CO|BTN|SB|BB|Button|Cutoff|Small Blind|Big Blind)\b/i)?.[1]||"");
+    const two=x=>String(x||"").match(/\b(UTG1|UTG|CO|BTN|SB|BB)\b/g)||[];
+    let hero="",opp="",events=[];
+    const add=(who,act)=>events.push({pos:who,act});
+    const open=who=>add(who,"Open");
+    if(section==="RFI"){hero=p(parts[0]);}
+    else if(section==="vs RFI"){opp=p(parts[0]);hero=p(parts[1]);open(opp);}
+    else if(section==="RFI vs 3-Bet"){hero=p(parts[0]);opp=p(parts[1]);open(hero);add(opp,"3-bet");}
+    else if(section==="vs 3-Bet Cold"){const opener=p(parts[0]);opp=p(parts[1]);hero=p(parts[2]);open(opener);add(opp,"3-bet");}
+    else if(section==="vs 4-Bet"){opp=p(parts[0]);hero=p(parts[1]);open(opp);add(hero,"3-bet");add(opp,"4-bet");}
+    else if(section==="vs 5-Bet Shove"){hero=p(parts[0]);opp=two(parts[1])[1];open(hero);add(opp,"3-bet");add(hero,"4-bet");add(opp,"Jam");}
+    else if(section==="vs RFI and Call"){const [opener,caller]=two(parts[0]);hero=p(parts[1]);opp=opener;open(opener);add(caller,"Call");}
+    else if(section==="vs Squeeze"){
+      const [opener,caller]=two(parts[0]);opp=p(parts[1]);hero=p(parts[2]);open(opener);add(caller,"Call");add(opp,"Squeeze");
+      // "Overcall" explicitly denotes an opener call before the original caller.
+      // Ordinary caller-v-squeeze denotes opener fold, represented by skipped positions.
+      if(parts[2]?.includes("Overcall"))add(opener,"Call");
+    }
+    else if(section==="Blind vs Blind"){
+      const label=parts[0]||"";
+      hero=p(label);
+      if(label==="SB RFI"){}
+      else if(label==="BB vs SB RFI"){opp="SB";open("SB");}
+      else if(label==="SB vs BB 3-Bet"){opp="BB";open("SB");add("BB","3-bet");}
+      else if(label==="BB vs SB 4-Bet"){opp="SB";open("SB");add("BB","3-bet");add("SB","4-bet");}
+    }
+    if(!CASH_POS.includes(hero)||!CASH_SIZES.includes(size)||!CASH_GROUPS.includes(section)){cashMetaCache.set(sc,null);return null;}
+    const folded=new Set();let turn=0;const path=[];
+    const advance=()=>{for(let i=0;i<6;i++){turn=(turn+1)%6;if(!folded.has(CASH_POS[turn]))return;}};
+    function reach(who){
+      if(!CASH_POS.includes(who)||folded.has(who))return false;
+      for(let i=0;i<6&&CASH_POS[turn]!==who;i++){
+        const skipped=CASH_POS[turn];path.push(skipped+":Fold");folded.add(skipped);advance();
+      }
+      return CASH_POS[turn]===who;
+    }
+    for(const e of events){if(!reach(e.pos)){cashMetaCache.set(sc,null);return null;}path.push(e.pos+":"+e.act);advance();}
+    if(!reach(hero)){cashMetaCache.set(sc,null);return null;}
+    const meta={section,size,hero,opp,path,events};
+    cashMetaCache.set(sc,meta);return meta;
+  }
+  function samePrefix(path,prefix){return prefix.length<=path.length&&prefix.every((x,i)=>path[i]===x);}
+  function cashTreeMatches(rows,prefix){return rows.filter(sc=>{const m=cashSpot(sc);return m&&m.path.length===prefix.length&&samePrefix(m.path,prefix)});}
+  function cashTreeOptions(rows,prefix){
+    const options=new Map();
+    for(const sc of rows){
+      const m=cashSpot(sc);if(!m||!samePrefix(m.path,prefix))continue;
+      const rest=m.path.slice(prefix.length);
+      for(let i=0;i<rest.length;i++){
+        const value=rest[i],cut=prefix.concat(rest.slice(0,i+1));
+        if(!options.has(value))options.set(value,cut);
+        if(!value.endsWith(":Fold"))break;
+      }
+    }
+    return options;
+  }
+  function sizeMatches(sc,sizes){const m=cashSpot(sc);return m?sizes.includes(m.size):sizes.length===CASH_SIZES.length;}
+  function dedupeCashNodes(rows){
+    const seen=new Set();return rows.filter(sc=>{const m=cashSpot(sc);const k=m&&sc.tags?.source_chart_id?m.size+"|"+sc.tags.source_chart_id+"|"+m.path.join(",")+"|"+m.hero:sc.id;if(seen.has(k))return false;seen.add(k);return true;});
+  }
+  function cashSelectorEnabled(){return state.format==="Cash"&&(state.mode==="trainer"||state.mode==="library");}
+  function getSizeFilteredCash(){return getVisibleScenarios().filter(sc=>sizeMatches(sc,state.cashSizes));}
+  function getScenarioScope(){
+    if(!cashSelectorEnabled())return getVisibleScenarios();
+    const rows=getSizeFilteredCash();
+    if(state.cashView==="tree")return dedupeCashNodes(cashTreeMatches(rows,state.cashPath));
+    return rows.filter(sc=>{
+      const m=cashSpot(sc);
+      return (!state.cashGroup||m?.section===state.cashGroup)&&(!state.cashHero||m?.hero===state.cashHero)&&(!state.cashOpp||m?.opp===state.cashOpp);
+    });
+  }
+  function cashScopeChanged(){
+    if(state.mode==="trainer"&&!state.sessionActive)state.trainerResults=null;
+    const rows=getScenarioScope();
+    if(!rows.some(sc=>sc.id===getBrowseScenarioId())){
+      setBrowseScenarioId(rows[0]?.id||null);
+      state.selection={scenarioId:rows[0]?.id||null,hand:null};
+    }
+    saveUI();renderScenarioList();renderLeft();renderMain();
+  }
+  function renderCashSelector(){
+    const root=byId("cashSelector");
+    root.hidden=!cashSelectorEnabled();
+    if(root.hidden){root.innerHTML="";return;}
+    const rows=getSizeFilteredCash(),scope=getScenarioScope();
+    const sizes=CASH_SIZES.map(size=>'<button type="button" class="cashChip '+(state.cashSizes.includes(size)?"chosen":"")+'" data-size="'+size+'" aria-pressed="'+state.cashSizes.includes(size)+'">'+size+'x</button>').join("");
+    const label=pos=>pos==="UTG1"?"HJ":pos;
+    const groupOptions=(items,current,all)=>'<option value="">'+all+'</option>'+items.map(x=>'<option value="'+escapeHTML(x)+'" '+(current===x?"selected":"")+'>'+escapeHTML(label(x))+'</option>').join("");
+    let detail="";
+    if(state.cashView==="tree"){
+      const opts=cashTreeOptions(rows,state.cashPath);
+      const trail=state.cashPath.map((x,i)=>'<button type="button" class="cashTrail" data-undo="'+i+'" title="Undo from here">'+escapeHTML(label(x.split(":")[0])+": "+x.split(":")[1])+'</button>').join("");
+      const target=[...new Set(scope.map(x=>cashSpot(x)?.hero).filter(Boolean))];
+      detail='<div class="cashTreeTrail">'+(trail||'<span class="muted tiny">No prior actions</span>')+'</div><div class="row"><button class="btn small" id="cashTreeBack" '+(!state.cashPath.length?'disabled':'')+'>Undo</button><button class="btn small" id="cashTreeReset">Reset path</button></div><div class="cashPositions">'+CASH_POS.map(pos=>{
+        const actions=[...opts.entries()].filter(([k])=>k.startsWith(pos+":")).sort((a,b)=>["Fold","Open","Call","3-bet","Squeeze","4-bet","Jam"].indexOf(a[0].split(":")[1])-["Fold","Open","Call","3-bet","Squeeze","4-bet","Jam"].indexOf(b[0].split(":")[1]));
+        const isTarget=target.includes(pos);
+        const hasFolded=state.cashPath.includes(pos+":Fold");
+        const history=state.cashPath.filter(x=>x.startsWith(pos+":")).map(x=>x.split(":")[1]).join(" · ");
+        return '<div class="cashSeat '+(isTarget?"target":"")+' '+(hasFolded?"folded":"")+'"><b>'+label(pos)+'</b><small>'+escapeHTML(history||"—")+'</small>'+(isTarget?'<span class="cashTest">TEST</span>':"")+actions.map(([key])=>'<button type="button" class="cashTreeAction" data-tree="'+escapeHTML(key)+'">'+escapeHTML(key.split(":")[1])+'</button>').join("")+(!actions.length&&!isTarget?'<small>—</small>':"")+'</div>';
+      }).join("")+'</div><div class="tiny muted">'+(target.length?"Decision: "+target.map(label).join(" / ")+" · ":"")+"Choose a prior action; skipped seats fold. Only paths in the reference library are shown.</div>";
+    }else{
+      const meta=rows.map(cashSpot).filter(Boolean);
+      const heroes=CASH_POS.filter(p=>meta.some(m=>(!state.cashGroup||m.section===state.cashGroup)&&m.hero===p));
+      const opps=CASH_POS.filter(p=>meta.some(m=>(!state.cashGroup||m.section===state.cashGroup)&&(!state.cashHero||m.hero===state.cashHero)&&m.opp===p));
+      detail='<div class="cashGroupControls"><label>Spot family<select id="cashGroup">'+groupOptions(CASH_GROUPS,state.cashGroup,"All spot families")+'</select></label><label>Hero<select id="cashHero">'+groupOptions(heroes,state.cashHero,"Any position")+'</select></label><label>Opponent<select id="cashOpp">'+groupOptions(opps,state.cashOpp,"Any opponent")+'</select></label></div>';
+    }
+    root.innerHTML='<div class="cashPickerHead"><b>Cash simulations</b><span class="tiny muted">6-max · image-derived</span></div><div class="cashChipRow">'+sizes+'<button type="button" class="cashChip" id="cashSizesAll">All sizes</button></div><div class="cashViewSwitch"><button type="button" class="btn small '+(state.cashView==="groups"?"primary":"")+'" data-view="groups">Drill groups</button><button type="button" class="btn small '+(state.cashView==="tree"?"primary":"")+'" data-view="tree">Action tree</button></div>'+detail+'<div class="row cashMatchRow"><b>'+scope.length+' matching</b><button class="btn small" id="cashSelectMatching" '+(!scope.length?'disabled':'')+'>Select matches</button>'+(state.mode==="trainer"?'<button class="btn primary small" id="cashDrillMatching" '+(!scope.length||state.sessionActive?'disabled':'')+'>Drill matches</button>':"")+'</div>'+(scope.length?"":'<div class="tiny muted">No verified chart for this node or filter. Try another size or undo.</div>');
+    root.querySelectorAll("[data-size]").forEach(b=>b.onclick=()=>{
+      const size=b.dataset.size;const next=state.cashSizes.includes(size)?state.cashSizes.filter(x=>x!==size):state.cashSizes.concat(size);
+      if(!next.length){toast("Keep at least one simulation size");return;}
+      state.cashSizes=CASH_SIZES.filter(x=>next.includes(x));cashScopeChanged();
+    });
+    byId("cashSizesAll").onclick=()=>{state.cashSizes=CASH_SIZES.slice();cashScopeChanged();};
+    root.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>{state.cashView=b.dataset.view;cashScopeChanged();});
+    if(state.cashView==="tree"){
+      const opts=cashTreeOptions(rows,state.cashPath);
+      root.querySelectorAll("[data-tree]").forEach(b=>b.onclick=()=>{const path=opts.get(b.dataset.tree);if(path){state.cashPath=path;cashScopeChanged();}});
+      root.querySelectorAll("[data-undo]").forEach(b=>b.onclick=()=>{state.cashPath=state.cashPath.slice(0,Number(b.dataset.undo));cashScopeChanged();});
+      byId("cashTreeBack").onclick=()=>{state.cashPath=state.cashPath.slice(0,-1);cashScopeChanged();};
+      byId("cashTreeReset").onclick=()=>{state.cashPath=[];cashScopeChanged();};
+    }else{
+      byId("cashGroup").onchange=e=>{state.cashGroup=e.target.value;state.cashHero="";state.cashOpp="";cashScopeChanged();};
+      byId("cashHero").onchange=e=>{state.cashHero=e.target.value;state.cashOpp="";cashScopeChanged();};
+      byId("cashOpp").onchange=e=>{state.cashOpp=e.target.value;cashScopeChanged();};
+    }
+    byId("cashSelectMatching").onclick=()=>{setSelectedSet(new Set(scope.map(x=>x.id)));renderScenarioList();renderLeft();};
+    if(byId("cashDrillMatching"))byId("cashDrillMatching").onclick=()=>{setSelectedSet(new Set(scope.map(x=>x.id)));startSession(scope);};
+  }
+
   function getSelectedSet(){ return state.selectedIdsByFormat[state.format]; }
   function setSelectedSet(newSet){ state.selectedIdsByFormat[state.format] = newSet; saveUI(); }
   function getBrowseScenarioId(){ return state.browseScenarioIdByFormat[state.format]; }
@@ -1675,7 +1854,7 @@
   }
 
   byId("btnSelectAll").addEventListener("click", () => {
-    setSelectedSet(new Set(getVisibleScenarios().map(s => s.id)));
+    setSelectedSet(new Set(getScenarioScope().map(s => s.id)));
     renderScenarioList();
   });
   byId("btnSelectNone").addEventListener("click", () => {
@@ -1719,11 +1898,12 @@
   }
 
   function renderScenarioList(){
+    renderCashSelector();
     scenarioList.innerHTML = "";
-    const visible = getVisibleScenarios();
+    const visible = getScenarioScope();
     const selectedSet = getSelectedSet();
     scenarioCount.textContent = String(visible.length);
-    scenarioSelectedCount.textContent = String(selectedSet.size);
+    scenarioSelectedCount.textContent = String(visible.filter(x=>selectedSet.has(x.id)).length);
 
     const sorted = [...visible].sort((a,b) => (a.name||"").localeCompare(b.name||""));
     const compact = (state.mode === "trainer");
@@ -1777,7 +1957,7 @@
         if(e.target.checked) set.add(id);
         else set.delete(id);
         setSelectedSet(set);
-        scenarioSelectedCount.textContent = String(set.size);
+        scenarioSelectedCount.textContent = String(visible.filter(x=>set.has(x.id)).length);
       });
     });
 
@@ -2280,17 +2460,17 @@ leftBody.querySelector("#btnSave").addEventListener("click", saveEditorChanges);
     setCurrentHandFromQueue();
   }
 
-  function startSession(){
-    const visible = getVisibleScenarios();
+  function startSession(override){
+    const visible = getScenarioScope();
     const selectedSet = getSelectedSet();
-    const pool = visible.filter(s => selectedSet.has(s.id));
+    const pool = Array.isArray(override)?override:visible.filter(s => selectedSet.has(s.id));
     if(pool.length === 0){
       toast("Select at least one scenario");
       return;
     }
     state.lastSessionConfig = {
       format: state.format,
-      selectedIds: [...selectedSet],
+      selectedIds: pool.map(x=>x.id),
       sessionLen: state.sessionLen,
       mode: "multi",
     };
@@ -2412,7 +2592,7 @@ leftBody.querySelector("#btnSave").addEventListener("click", saveEditorChanges);
       createdAt: nowISO(),
       format: state.format,
       sessionLen: state.sessionQueue.length,
-      selectedScenarioCount: getSelectedSet().size,
+      selectedScenarioCount: state.lastSessionConfig?.selectedIds?.length || getSelectedSet().size,
       avgScore: avg,
       breakdown: {best, correct:corr, wrong},
       attempts: attempts.slice(0, 800),
@@ -2581,7 +2761,7 @@ leftBody.querySelector("#btnSave").addEventListener("click", saveEditorChanges);
       setBrowseScenarioId(cfg.scenarioId);
       startSessionForScenarioId(cfg.scenarioId);
     }else{
-      startSession();
+      startSession((cfg.selectedIds||[]).map(getScenarioById).filter(sc=>sc&&sc.format===state.format));
     }
   }
 
@@ -3461,6 +3641,7 @@ leftBody.querySelector("#btnSave").addEventListener("click", saveEditorChanges);
     state.sessionActive = false;
     state.quizFocus = false;
     state.autoFocusQuiz = true;
+    state.cashSizes=CASH_SIZES.slice();state.cashView="groups";state.cashGroup="";state.cashHero="";state.cashOpp="";state.cashPath=[];
     state.trainerResults = null;
 
     saveScenarios();
