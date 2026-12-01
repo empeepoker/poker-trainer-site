@@ -715,7 +715,7 @@
         </div>
         <div class="panelBody scrollY">
           <div class="row" style="justify-content:space-between;">
-            <div class="pill"><span class="muted">Loaded</span> <b id="scenarioCount">0</b></div>
+            <div class="pill"><span class="muted" id="scenarioCountLabel">Loaded</span> <b id="scenarioCount">0</b></div>
             <div class="pill"><span class="muted">Selected</span> <b id="scenarioSelectedCount">0</b></div>
           </div>
 
@@ -1196,7 +1196,7 @@
   }
   function sizeMatches(sc,sizes){const m=cashSpot(sc);return m?sizes.includes(m.size):sizes.length===CASH_SIZES.length;}
   function dedupeCashNodes(rows){
-    const seen=new Set();return rows.filter(sc=>{const m=cashSpot(sc);const k=m&&sc.tags?.source_chart_id?m.size+"|"+sc.tags.source_chart_id+"|"+m.path.join(",")+"|"+m.hero:sc.id;if(seen.has(k))return false;seen.add(k);return true;});
+    const seen=new Set();return rows.filter(sc=>{const m=cashSpot(sc);const k=m&&sc.tags?.source_chart_id?m.size+"|"+m.path.join(",")+"|"+m.hero+"|"+JSON.stringify(sc.actions)+"|"+JSON.stringify(sc.grid):sc.id;if(seen.has(k))return false;seen.add(k);return true;});
   }
   function cashSelectorEnabled(){return state.format==="Cash"&&(state.mode==="trainer"||state.mode==="library");}
   function getSizeFilteredCash(){return getVisibleScenarios().filter(sc=>sizeMatches(sc,state.cashSizes));}
@@ -1244,9 +1244,9 @@
       const opps=CASH_POS.filter(p=>meta.some(m=>(!state.cashGroup||m.section===state.cashGroup)&&(!state.cashHero||m.hero===state.cashHero)&&m.opp===p));
       detail='<div class="cashGroupControls"><label>Spot family<select id="cashGroup">'+groupOptions(CASH_GROUPS,state.cashGroup,"All spot families")+'</select></label><label>Hero<select id="cashHero">'+groupOptions(heroes,state.cashHero,"Any position")+'</select></label><label>Opponent<select id="cashOpp">'+groupOptions(opps,state.cashOpp,"Any opponent")+'</select></label></div>';
     }
-    root.innerHTML='<div class="cashPickerHead"><b>Cash simulations</b><span class="tiny muted">6-max · image-derived</span></div><div class="cashChipRow">'+sizes+'<button type="button" class="cashChip" id="cashSizesAll">All sizes</button></div><div class="cashViewSwitch"><button type="button" class="btn small '+(state.cashView==="groups"?"primary":"")+'" data-view="groups">Drill groups</button><button type="button" class="btn small '+(state.cashView==="tree"?"primary":"")+'" data-view="tree">Action tree</button></div>'+detail+'<div class="row cashMatchRow"><b>'+scope.length+' matching</b><button class="btn small" id="cashSelectMatching" '+(!scope.length?'disabled':'')+'>Select matches</button>'+(state.mode==="trainer"?'<button class="btn primary small" id="cashDrillMatching" '+(!scope.length||state.sessionActive?'disabled':'')+'>Drill matches</button>':"")+'</div>'+(scope.length?"":'<div class="tiny muted">No verified chart for this node or filter. Try another size or undo.</div>');
+    root.innerHTML='<div class="cashPickerHead"><b>Cash simulations</b><span class="tiny muted">6-max · image-derived</span></div><div class="cashChipRow">'+sizes+'<button type="button" class="cashChip" id="cashSizesAll">All sizes</button></div><div class="tiny muted">Tap one size from All, then add others to mix.</div><div class="cashViewSwitch"><button type="button" class="btn small '+(state.cashView==="groups"?"primary":"")+'" data-view="groups">Drill groups</button><button type="button" class="btn small '+(state.cashView==="tree"?"primary":"")+'" data-view="tree">Action tree</button></div>'+detail+'<div class="row cashMatchRow"><b>'+scope.length+' matching</b><button class="btn small" id="cashSelectMatching" '+(!scope.length?'disabled':'')+'>Select matches</button>'+(state.mode==="trainer"?'<button class="btn primary small" id="cashDrillMatching" '+(!scope.length||state.sessionActive?'disabled':'')+'>Drill matches</button>':"")+'</div>'+(scope.length?"":'<div class="tiny muted">No verified chart for this node or filter. Try another size or undo.</div>');
     root.querySelectorAll("[data-size]").forEach(b=>b.onclick=()=>{
-      const size=b.dataset.size;const next=state.cashSizes.includes(size)?state.cashSizes.filter(x=>x!==size):state.cashSizes.concat(size);
+      const size=b.dataset.size;const next=state.cashSizes.length===CASH_SIZES.length?[size]:state.cashSizes.includes(size)?state.cashSizes.filter(x=>x!==size):state.cashSizes.concat(size);
       if(!next.length){toast("Keep at least one simulation size");return;}
       state.cashSizes=CASH_SIZES.filter(x=>next.includes(x));cashScopeChanged();
     });
@@ -1821,7 +1821,7 @@
 
   function exportSelectedScenarios(){
     const selectedSet = getSelectedSet();
-    const list = getVisibleScenarios().filter(s => selectedSet.has(s.id));
+    const list = getScenarioScope().filter(s => selectedSet.has(s.id));
     if(list.length === 0) return toast("Nothing selected");
     if(list.length === 1){
       downloadJSON(list[0], safeName(list[0].name) + ".json");
@@ -1833,7 +1833,7 @@
 
   function deleteSelectedScenarios(){
     const selectedSet = getSelectedSet();
-    const ids = getVisibleScenarios().filter(s=>selectedSet.has(s.id)&&!isReadOnlyScenario(s)).map(s=>s.id);
+    const ids = getScenarioScope().filter(s=>selectedSet.has(s.id)&&!isReadOnlyScenario(s)).map(s=>s.id);
     if(!ids.length) return toast("No editable scenarios selected (reference charts are locked)");
     if(!confirm(`Delete ${ids.length} editable selected scenarios from ${state.format} (this browser)? Locked reference charts will be kept.`)) return;
     const deleteIds=new Set(ids);
@@ -1902,6 +1902,7 @@
     scenarioList.innerHTML = "";
     const visible = getScenarioScope();
     const selectedSet = getSelectedSet();
+    byId("scenarioCountLabel").textContent=cashSelectorEnabled()?"Matching":"Loaded";
     scenarioCount.textContent = String(visible.length);
     scenarioSelectedCount.textContent = String(visible.filter(x=>selectedSet.has(x.id)).length);
 
@@ -2463,7 +2464,8 @@ leftBody.querySelector("#btnSave").addEventListener("click", saveEditorChanges);
   function startSession(override){
     const visible = getScenarioScope();
     const selectedSet = getSelectedSet();
-    const pool = Array.isArray(override)?override:visible.filter(s => selectedSet.has(s.id));
+    const requested = Array.isArray(override)?override:visible.filter(s => selectedSet.has(s.id));
+    const pool=state.format==="Cash"?dedupeCashNodes(requested):requested;
     if(pool.length === 0){
       toast("Select at least one scenario");
       return;
